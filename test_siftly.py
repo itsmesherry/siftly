@@ -4,17 +4,26 @@ import hashlib
 import math
 import os
 import re
+import subprocess
+import sys
 import tempfile
 
 from PIL import Image
 
+from embedders import CohereEmbedder
 from siftly import Siftly, chunk
 
 
-class OfflineSiftly(Siftly):
-    """Swaps OpenAI for a bag-of-words embedding and a canned chat reply."""
+class FakeEmbedder:
+    """Bag-of-words vectors. As a 'multimodal' embedder, every image embeds as the words 'sunset picture'."""
 
-    def _embed(self, texts):
+    min_score = 0.25
+
+    def __init__(self, multimodal=False):
+        self.multimodal = multimodal
+        self.name = f"fake/{'mm' if multimodal else 'text'}"
+
+    def embed_texts(self, texts, query=False):
         vectors = []
         for t in texts:
             v = [0.0] * 1024
@@ -24,14 +33,34 @@ class OfflineSiftly(Siftly):
             vectors.append([x / n for x in v])
         return vectors
 
+    def embed_images(self, urls):
+        return self.embed_texts(["sunset picture"] * len(urls))
+
+
+class OfflineSiftly(Siftly):
+    """Swaps the chat model for canned replies and counts description calls."""
+    describe_calls = 0
+
     def _chat(self, messages):
         self.last_messages = messages
-        return "a picture of a sunset" if "Describe" in messages[0]["content"] else "answer [1]"
+        if "Describe" in messages[0]["content"]:
+            self.describe_calls += 1
+            return "a picture of a sunset"
+        return "answer [1]"
+
+
+def raises(fn, exc=ValueError):
+    try:
+        fn()
+    except exc:
+        return True
+    raise AssertionError(f"expected {exc.__name__}")
 
 
 def test_all():
     with tempfile.TemporaryDirectory() as d:
-        s = OfflineSiftly(os.path.join(d, "t.db"))
+        db = os.path.join(d, "t.db")
+        s = OfflineSiftly(db, embedder=FakeEmbedder())
         txt = os.path.join(d, "notes.txt")
         with open(txt, "w") as f:
             f.write("The warehouse lease renews in March. " * 200)  # long enough to need several passages
@@ -46,11 +75,12 @@ def test_all():
         assert s.add_document("c", txt) == n                          # re-adding replaces, no duplicates
         assert len(s.db.query("c", filter='kind != ""', output_fields=["path"])) == n
         assert s.add_document("c", csv) == 4                          # description + 3 sections of 50 rows
-        assert s.add_document("c", gif) == 1                          # description only (no OCR text)
+        assert s.add_document("c", gif) == 1                          # text embedder: description only
 
         a = s.query("c", "when does the warehouse lease renew")
         assert a.sources[0] == txt and a.text == "answer [1]", a
-        assert "<document" in s.last_messages[1]["content"]
+        user_text = " ".join(p["text"] for p in s.last_messages[1]["content"] if p["type"] == "text")
+        assert "<document" in user_text and "warehouse" in user_text
         assert "warehouse" not in s.last_messages[0]["content"]       # file text stays out of the system prompt
         assert s.query("c", "sunset picture").sources[0] == gif
         assert s.query("c", "zebra quantum").sources == []            # nothing relevant -> no LLM call, no sources
@@ -60,18 +90,44 @@ def test_all():
 
         docx = os.path.join(d, "x.docx")
         open(docx, "w").close()
-        for fails in (lambda: s.add_document("c", docx), lambda: Siftly(os.path.join(d, "VECTORSTORE"))):
-            try:
-                fails()
-                raise AssertionError("should have raised")
-            except ValueError:
-                pass
+        raises(lambda: s.add_document("c", docx))
+        raises(lambda: Siftly(os.path.join(d, "VECTORSTORE")))
+
+        # Multimodal: the image itself is embedded, no description call, and it's shown to the chat model.
+        m = OfflineSiftly(db, embedder=FakeEmbedder(multimodal=True))
+        raises(lambda: m.add_document("c", gif))                      # "c" was built with another embedder
+        assert m.add_document("m", gif) == 1 and m.describe_calls == 0
+        assert m.query("m", "sunset picture").sources == [gif]
+        assert any(p["type"] == "image_url" for p in m.last_messages[1]["content"])
+
+        # Reopening a database in a new process: collections start unloaded there. Milvus Lite
+        # holds its file lock until the process exits, so both steps run in child processes.
+        here = os.path.dirname(os.path.abspath(__file__))
+        setup = (f"from test_siftly import OfflineSiftly, FakeEmbedder\n"
+                 f"s = OfflineSiftly({os.path.join(d, 'reopen.db')!r}, embedder=FakeEmbedder(multimodal=True))\n")
+        for step in (f"s.add_document('m', {gif!r})", f"assert s.query('m', 'sunset picture').sources == [{gif!r}]"):
+            assert subprocess.run([sys.executable, "-c", setup + step], cwd=here).returncode == 0, step
 
     assert chunk("") == [] and chunk("short") == ["short"]
     pieces = chunk("word " * 1000)
     assert all(len(p) <= 1500 for p in pieces) and len(pieces) > 3
 
 
+def test_cohere_requests():
+    os.environ.setdefault("COHERE_API_KEY", "test")
+    sent = []
+    e = CohereEmbedder()
+    e.post = lambda url, body, key: sent.append(body) or {"embeddings": {"float": [[0.1]] * len(body.get("texts") or body["images"])}}
+    assert len(e.embed_texts([f"t{i}" for i in range(100)])) == 100
+    assert [len(b["texts"]) for b in sent] == [96, 4] and sent[0]["input_type"] == "search_document"
+    e.embed_texts(["q"], query=True)
+    assert sent[-1]["input_type"] == "search_query"
+    e.embed_images(["data:image/jpeg;base64,AAAA"])
+    assert sent[-1] == {"model": "embed-v4.0", "embedding_types": ["float"],
+                        "images": ["data:image/jpeg;base64,AAAA"], "input_type": "image"}
+
+
 if __name__ == "__main__":
     test_all()
+    test_cohere_requests()
     print("ok")

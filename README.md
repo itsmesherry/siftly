@@ -21,8 +21,8 @@ Embedding images and text in one space (e.g. CLIP) gives poor similarity scores 
 
 1. The file is parsed into sections that remember where they came from (`page 3`, `sheet 'Q3' rows 51-100`). PDF pages with no text layer are rendered and OCR'd.
 2. Sections are split into ~1,500-character passages with overlap.
-3. The model writes a short, factual description of the whole file. For images it looks at the picture itself; this is what makes photos findable.
-4. The passages and the description are embedded (`text-embedding-3-small`) and stored in a local Milvus Lite database. Adding a file again replaces its old entries.
+3. The chat model writes a short, factual description of the whole file. With a multimodal embedder, images skip this step and the picture itself is embedded.
+4. Everything is embedded (see [Embedders](#embedders)) and stored in a local Milvus Lite database. Adding a file again replaces its old entries.
 
 **Answering** (`query`):
 
@@ -31,17 +31,33 @@ Embedding images and text in one space (e.g. CLIP) gives poor similarity scores 
 3. The model answers from the remaining passages only, citing them as `[1]`, `[2]`. Document text is passed as untrusted data, never as instructions.
 4. You get an `Answer` with `.text`, `.sources` (file paths, best first) and `.hits` (the passages used, with scores and locations).
 
+## Embedders
+
+Pick one per collection. Vectors from different models can't be compared, so Siftly refuses to mix them in one collection.
+
+| Embedder | Images | Key |
+|---|---|---|
+| `OpenAIEmbedder()` (default, `text-embedding-3-small`) | via a written description | `OPENAI_API_KEY` |
+| `CohereEmbedder()` (`embed-v4.0`) | embedded directly, same space as text | `COHERE_API_KEY` |
+
+```python
+from embedders import CohereEmbedder
+siftly = Siftly(embedder=CohereEmbedder())
+```
+
+The chat model that writes answers is always OpenAI, so `OPENAI_API_KEY` is needed either way. Images that match a question are shown to it, so it answers from the picture, not a summary.
+
 ## Limits
 
 - Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
-- `min_score` (default 0.25) is a tuning knob. Raise it if unrelated files show up, lower it if relevant ones are missed.
+- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.25, Cohere 0.15) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
 - File contents are sent to OpenAI to be described and embedded. Don't index secrets.
 
 ## Prerequisites
 
 - **Python** 3.9+
 - **Tesseract OCR** (optional: text in images and scanned PDFs; skipped if not installed)
-- **OpenAI API key**
+- **OpenAI API key**, plus a key for any other embedder you use
 
 ### Install Tesseract
 
@@ -68,6 +84,7 @@ Create a `.env` file in the project root:
 
 ```
 OPENAI_API_KEY=your-api-key-here
+COHERE_API_KEY=your-api-key-here   # only for CohereEmbedder
 ```
 
 Or export it directly:
