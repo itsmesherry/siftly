@@ -1,8 +1,8 @@
-# DocuSenseAI
+# Siftly
 
 ## Description
 
-**DocuSenseAI** is an AI-powered tool designed to query and retrieve relevant documents across various file formats, including PDFs, text files, CSVs, Excel spreadsheets, and images.
+**Siftly** is an AI-powered tool designed to query and retrieve relevant documents across various file formats, including PDFs, text files, CSVs, Excel spreadsheets, and images.
 
 ### Supported Document Formats
 
@@ -81,17 +81,17 @@ pip install -r requirements.txt
 ## Usage
 
 ```python
-from docusenseai import DocuSenseAI
+from siftly import Siftly
 
-dsa = DocuSenseAI()
+siftly = Siftly()
 
 # Add a document to the collection
-dsa.add_document("my_docs", "path/to/report.pdf")
+siftly.add_document("my_docs", "path/to/report.pdf")
 
 # Query the collection
-response = dsa.query("my_docs", "What is the revenue?")
+response = siftly.query("my_docs", "What is the revenue?")
 print(response)
 
 # Delete the collection
-dsa.delete_collection("my_docs")
+siftly.delete_collection("my_docs")
 ```

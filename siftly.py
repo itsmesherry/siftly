@@ -14,7 +14,7 @@ DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 DEFAULT_DIMENSION = 384
 
 
-class DocuSenseAI:
+class Siftly:
     """
     AI-powered document query and retrieval system.
 
@@ -29,10 +29,10 @@ class DocuSenseAI:
 
     Example:
     --------
-    dsa = DocuSenseAI()
-    dsa.create_collection("my_docs")
-    dsa.add_document("my_docs", "report.pdf")
-    response = dsa.query("my_docs", "What is the revenue?")
+    siftly = Siftly()
+    siftly.create_collection("my_docs")
+    siftly.add_document("my_docs", "report.pdf")
+    response = siftly.query("my_docs", "What is the revenue?")
     """
 
     def __init__(
