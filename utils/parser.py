@@ -17,7 +17,7 @@ SHEET_EXTS = {".csv", ".xlsx"}
 SUPPORTED_EXTS = IMAGE_EXTS | TEXT_EXTS | SHEET_EXTS | {".pdf"}
 
 ROWS_PER_SECTION = 50
-# ponytail: a page with fewer characters than this is treated as scanned and OCR'd
+# Pages with less text than this are treated as scanned and OCR'd.
 MIN_PAGE_CHARS = 20
 
 

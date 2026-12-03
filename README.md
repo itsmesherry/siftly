@@ -1,129 +1,122 @@
 # Siftly
 
-## Description
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 
-**Siftly** is an AI-powered tool designed to query and retrieve relevant documents across various file formats, including PDFs, text files, CSVs, Excel spreadsheets, and images.
+Ask questions about a pile of PDFs, spreadsheets, text files and images, and get answers that tell you which file they came from.
 
-### Supported Document Formats
-
-- **PDF** (`.pdf`), including scanned pages (OCR)
-- **Text** (`.txt`, `.md`)
-- **Spreadsheets** (`.csv`, `.xlsx`, every sheet)
-- **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tiff`)
-
-## Motivation
-
-Embedding images and text in one space (e.g. CLIP) gives poor similarity scores across the two. Siftly turns everything into text first, so one text index serves every file type.
-
-## How it works
-
-**Indexing** (`add_document`):
-
-1. The file is parsed into sections that remember where they came from (`page 3`, `sheet 'Q3' rows 51-100`). PDF pages with no text layer are rendered and OCR'd.
-2. Sections are split into ~1,500-character passages with overlap.
-3. The chat model writes a short, factual description of the whole file. With a multimodal embedder, images skip this step and the picture itself is embedded.
-4. Everything is embedded (see [Embedders](#embedders)) and stored in a local Milvus Lite database. Adding a file again replaces its old entries.
-
-**Answering** (`query`):
-
-1. The question is embedded and the closest passages are found.
-2. Passages scoring below `min_score` are dropped. If none are left, Siftly says so without calling the model.
-3. The model answers from the remaining passages only, citing them as `[1]`, `[2]`. Document text is passed as untrusted data, never as instructions.
-4. You get an `Answer` with `.text`, `.sources` (the files the answer cites, in citation order; empty if it cites none, e.g. when the documents don't contain the answer) and `.hits` (everything retrieved, with scores and locations).
-
-## Embedders
-
-Pick one per collection. Vectors from different models can't be compared, so Siftly refuses to mix them in one collection.
-
-| Embedder | Images | Key |
-|---|---|---|
-| `OpenAIEmbedder()` (default, `text-embedding-3-small`) | via a written description | `OPENAI_API_KEY` |
-| `CohereEmbedder()` (`embed-v4.0`) | embedded directly, same space as text | `COHERE_API_KEY` |
-| `GeminiEmbedder()` (`gemini-embedding-2`) | embedded directly, same space as text | `GEMINI_API_KEY` |
+Siftly is a small Python library for multimodal RAG (retrieval-augmented generation). It indexes your files into a local Milvus Lite database, finds the passages and images that match a question, and has an OpenAI model answer from them with citations.
 
 ```python
-from embedders import CohereEmbedder
-siftly = Siftly(embedder=CohereEmbedder())
+from siftly import Siftly
+
+siftly = Siftly()
+siftly.add_document("docs", "contracts/warehouse-lease.pdf")
+siftly.add_document("docs", "receipts/cafe.jpg")
+
+answer = siftly.query("docs", "When does the warehouse lease renew?")
+print(answer.text)     # The lease renews on 1 March 2027 [1].
+print(answer.sources)  # ['/home/me/contracts/warehouse-lease.pdf']
 ```
 
-The chat model that writes answers is always OpenAI, so `OPENAI_API_KEY` is needed either way. Images that match a question are shown to it, so it answers from the picture, not a summary.
+## Features
 
-## Limits
+- Works with PDFs (scanned pages are OCR'd), `.txt` and `.md`, CSV and Excel (every sheet), and PNG, JPEG, GIF, WebP, BMP and TIFF images.
+- Answers cite their sources. `answer.sources` lists the files the answer actually used.
+- Images can be embedded directly with Cohere or Gemini multimodal embeddings, or described by the chat model and embedded as text with OpenAI.
+- The index is a single local `.db` file. Adding a file again replaces the old copy.
+- Document text is passed to the model as data, so a file can't give it instructions.
 
-- Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
-- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.40, Cohere 0.15, Gemini 0.56) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
-- File contents are sent to OpenAI to be described and answered from, and to your embedding provider (OpenAI, Cohere or Google) to be embedded. Don't index secrets.
+## Installation
 
-## Prerequisites
-
-- **Python** 3.9+
-- **Tesseract OCR** (optional: text in images and scanned PDFs; skipped if not installed)
-- **OpenAI API key**, plus a key for any other embedder you use
-
-### Install Tesseract
-
-**macOS:**
+Siftly needs Python 3.9 or newer and an OpenAI API key.
 
 ```bash
-brew install tesseract
-```
-
-**Ubuntu/Debian:**
-
-```bash
-sudo apt update
-sudo apt install tesseract-ocr libtesseract-dev
-```
-
-**Windows:**
-
-Download the installer from [UB Mannheim](https://github.com/UB-Mannheim/tesseract/wiki) and add it to your PATH.
-
-### Set up your OpenAI API key
-
-Create a `.env` file in the project root:
-
-```
-OPENAI_API_KEY=your-api-key-here
-COHERE_API_KEY=your-api-key-here   # only for CohereEmbedder
-GEMINI_API_KEY=your-api-key-here   # only for GeminiEmbedder
-```
-
-Or export it directly:
-
-```bash
-export OPENAI_API_KEY=your-api-key-here
-```
-
-### Install Python dependencies
-
-```bash
+git clone https://github.com/itsmesherry/siftly.git
+cd siftly
 pip install -r requirements.txt
 ```
+
+Put your keys in a `.env` file in the project folder (it's git-ignored):
+
+```
+OPENAI_API_KEY=...
+COHERE_API_KEY=...   # only if you use CohereEmbedder
+GEMINI_API_KEY=...   # only if you use GeminiEmbedder
+```
+
+For text inside images and scanned PDFs, install Tesseract. Siftly still runs without it and skips OCR.
+
+```bash
+brew install tesseract                  # macOS
+sudo apt install tesseract-ocr          # Debian / Ubuntu
+```
+
+On Windows, use the [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) and add it to your `PATH`.
 
 ## Usage
 
 ```python
 from siftly import Siftly
 
-siftly = Siftly()  # stores its index in instance/siftly.db
+siftly = Siftly()  # index lives in instance/siftly.db
 
-siftly.add_document("my_docs", "path/to/report.pdf")
-siftly.add_document("my_docs", "path/to/receipt.jpg")
+siftly.add_document("docs", "reports/q3.pdf")
+siftly.add_document("docs", "sales.xlsx")
 
-answer = siftly.query("my_docs", "What is the revenue?")
-print(answer)          # the answer, then its sources
-answer.sources         # ['/abs/path/to/report.pdf']
-answer.hits            # passages used, with score and location
+answer = siftly.query("docs", "What was revenue in Q3?")
+print(answer)          # the answer followed by its sources
+answer.hits            # every passage retrieved, with score and location (e.g. "page 4")
 
-siftly.remove_document("my_docs", "path/to/receipt.jpg")
-siftly.delete_collection("my_docs")
+siftly.search("docs", "Q3 revenue")    # retrieval only, no model call
+siftly.remove_document("docs", "sales.xlsx")
+siftly.delete_collection("docs")
 ```
 
-## Tests
+A collection is just a name. Use one per project, or one per set of files you want to search together.
+
+## Choosing an embedder
+
+The default is OpenAI's `text-embedding-3-small`. You can swap it per collection:
+
+```python
+from embedders import CohereEmbedder, GeminiEmbedder
+
+siftly = Siftly(embedder=CohereEmbedder())
+```
+
+| Embedder | Model | Images | Key |
+|---|---|---|---|
+| `OpenAIEmbedder` (default) | `text-embedding-3-small` | Described by the chat model, then embedded as text | `OPENAI_API_KEY` |
+| `CohereEmbedder` | `embed-v4.0` | Embedded directly | `COHERE_API_KEY` |
+| `GeminiEmbedder` | `gemini-embedding-2` | Embedded directly | `GEMINI_API_KEY` |
+
+A collection remembers which embedder built it, and Siftly raises an error if you query it with a different one, since vectors from different models can't be compared.
+
+Answers always come from OpenAI (`gpt-4o-mini` by default, change it with `chat_model=`). When an image matches a question, the model is shown the image itself.
+
+In a small test with text files and images, OpenAI's describe-then-embed approach ranked results most accurately. Cohere and Gemini save a model call per image and handle visual content that's hard to describe in words. Try them on your own files before picking one.
+
+## How it works
+
+When you add a file, Siftly extracts its text section by section (page, sheet or rows), splits it into overlapping passages of about 1,500 characters, and embeds each one. It also stores one short description of the whole file, or with a multimodal embedder, the image itself. Everything goes into Milvus Lite with the file path and location.
+
+When you ask a question, it embeds the question, takes the closest matches, and drops anything below `min_score`. If nothing is left it says so without calling the model. Otherwise the model answers from those passages only and cites them as `[1]`, `[2]`, which is how `answer.sources` is built.
+
+## Limitations
+
+- Questions that need arithmetic across a whole spreadsheet ("total revenue for 2024") aren't reliable. Siftly retrieves rows; it doesn't run queries.
+- `min_score` only filters out obvious noise. Each embedder has its own default (OpenAI 0.40, Cohere 0.15, Gemini 0.56) because they score on different scales. Raise it if unrelated files show up, lower it if relevant ones go missing.
+- File contents are sent to OpenAI, and to Cohere or Google if you use their embedders. Don't index anything you wouldn't send to those services.
+
+## Running the tests
 
 ```bash
 python test_siftly.py
 ```
 
-Runs offline: real parsing and a real Milvus Lite database, with fake embeddings and model replies.
+The tests run offline. They use real file parsing and a real Milvus Lite database, with stand-ins for the embedding and chat APIs.
+
+## License
+
+[MIT](LICENSE)

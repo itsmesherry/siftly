@@ -46,7 +46,7 @@ def _key(env: str) -> str:
 class OpenAIEmbedder:
     """Text only. Images are found through the description the chat model writes for them."""
     multimodal = False
-    # ponytail: measured on a small live test: true matches 0.46-0.63, unrelated questions up to 0.36
+    # Measured on a small live test: true matches 0.46-0.63, unrelated questions up to 0.36.
     min_score = 0.40
 
     def __init__(self, model: str = "text-embedding-3-small"):
@@ -66,7 +66,7 @@ class OpenAIEmbedder:
 class CohereEmbedder:
     """Cohere Embed: text and images in one space. Needs COHERE_API_KEY."""
     multimodal = True
-    # ponytail: measured on a small live test: true matches scored 0.19-0.56, clear junk 0.10-0.16,
+    # Measured on a small live test: true matches scored 0.19-0.56, clear junk 0.10-0.16,
     # but loosely related text reached 0.26, so this only drops obvious junk; the answer model judges the rest
     min_score = 0.15
     URL = "https://api.cohere.com/v2/embed"
@@ -86,14 +86,14 @@ class CohereEmbedder:
                 for v in self._embed(texts=texts[i:i + 96], input_type=input_type)]
 
     def embed_images(self, urls: List[str]) -> List[Vector]:
-        # ponytail: one image per call keeps us under the 20MB request cap; batch if indexing many photos gets slow
+        # One image per call stays under the 20 MB request limit. Batch these if indexing many photos gets slow.
         return [v for url in urls for v in self._embed(images=[url], input_type="image")]
 
 
 class GeminiEmbedder:
     """Google Gemini Embedding 2: text and images in one space. Needs GEMINI_API_KEY."""
     multimodal = True
-    # ponytail: measured on a small live test: scores bunch together (true matches 0.60-0.76,
+    # Measured on a small live test: scores bunch together (true matches 0.60-0.76,
     # unrelated questions 0.51-0.61), so this only drops obvious junk; the answer model judges the rest
     min_score = 0.56
     BATCH = 100
