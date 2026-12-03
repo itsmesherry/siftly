@@ -1,199 +1,90 @@
-import os
+"""Turns a file into text sections, each tagged with where it came from."""
 import base64
-import PyPDF2
-import pytesseract
-import pandas as pd
-from PIL import Image
+import os
+from dataclasses import dataclass, field
 from io import BytesIO
-from typing import Tuple, Dict
+from typing import List, Optional, Tuple
 
-MAX_CONTENT_CHARS = 8000
+import pandas as pd
+import pypdfium2
+import pytesseract
+from PIL import Image
+from pypdf import PdfReader
 
-def get_pdf_data(pdf_path: str) -> str:
-    """
-    Retrieves the content of a PDF file.
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff"}
+TEXT_EXTS = {".txt", ".md"}
+SHEET_EXTS = {".csv", ".xlsx"}
+SUPPORTED_EXTS = IMAGE_EXTS | TEXT_EXTS | SHEET_EXTS | {".pdf"}
 
-    Parameters:
-    -----------
-    pdf_path : str
-        The path to the PDF file.
+ROWS_PER_SECTION = 50
+# ponytail: a page with fewer characters than this is treated as scanned and OCR'd
+MIN_PAGE_CHARS = 20
 
-    Returns:
-    --------
-    str
-        A string containing the name of the PDF file and its extracted text content.
-    
-    Raises:
-    -------
-    FileNotFoundError:
-        If the specified PDF file does not exist.
-    PyPDF2.errors.PdfReadError:
-        If there is an error reading the PDF file.
-    """
-    if not os.path.exists(pdf_path):
-        raise FileNotFoundError(f"The file {pdf_path} does not exist.")
-    
-    with open(pdf_path, 'rb') as file:
-        reader = PyPDF2.PdfReader(file)
-        text = ""
-        for page_num in range(len(reader.pages)):
-            page = reader.pages[page_num]
-            text += page.extract_text() or ""
 
-    data = f"PDF file name: {os.path.basename(pdf_path).replace('.pdf', '')}\nContent: {text}"
-    return data
+@dataclass
+class ParsedFile:
+    kind: str                                   # pdf, text, sheet, image
+    sections: List[Tuple[str, str]]             # (location, text), e.g. ("page 3", "...")
+    image_url: Optional[str] = None             # base64 data URL, images only
+    warnings: List[str] = field(default_factory=list)
 
-def get_excel_data(excel_path: str) -> str:
-    """
-    Retrieves the content of an Excel file.
 
-    Parameters:
-    -----------
-    excel_path : str
-        The path to the Excel file.
+def parse(path: str) -> ParsedFile:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        return _pdf(path)
+    if ext in TEXT_EXTS:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return ParsedFile("text", [("text", f.read())])
+    if ext in SHEET_EXTS:
+        return _sheet(path, ext)
+    if ext in IMAGE_EXTS:
+        return _image(path)
+    raise ValueError(f"Unsupported file type '{ext or 'none'}'. Supported: {', '.join(sorted(SUPPORTED_EXTS))}")
 
-    Returns:
-    --------
-    str
-        A string containing the name of the Excel file and its content.
-    
-    Raises:
-    -------
-    FileNotFoundError:
-        If the specified Excel file does not exist.
-    ValueError:
-        If the Excel file cannot be read.
-    """
-    if not os.path.exists(excel_path):
-        raise FileNotFoundError(f"The file {excel_path} does not exist.")
-    
+
+def _ocr(image: Image.Image) -> str:
     try:
-        df = pd.read_excel(excel_path)
-    except ValueError as e:
-        raise ValueError(f"Error reading Excel file: {str(e)}")
-    
-    text = df.to_string()
-    if len(text) > MAX_CONTENT_CHARS:
-        text = text[:MAX_CONTENT_CHARS] + f"\n... [truncated, showing ~{MAX_CONTENT_CHARS} chars of {len(df)} rows]"
-    data = f"Excel file name: {os.path.basename(excel_path).replace('.xlsx', '')}\nContent: {text}"
-    return data
+        return pytesseract.image_to_string(image).strip()
+    except pytesseract.TesseractNotFoundError:
+        return ""
 
-def get_csv_data(csv_path: str) -> str:
-    """
-    Retrieves the content of a CSV file.
 
-    Parameters:
-    -----------
-    csv_path : str
-        The path to the CSV file.
+def _pdf(path: str) -> ParsedFile:
+    sections, warnings, rendered = [], [], None
+    for i, page in enumerate(PdfReader(path).pages):
+        text = (page.extract_text() or "").strip()
+        if len(text) < MIN_PAGE_CHARS:  # likely a scanned page: render it and OCR
+            rendered = rendered or pypdfium2.PdfDocument(path)
+            text = _ocr(rendered[i].render(scale=2).to_pil())
+            if not text:
+                warnings.append(f"page {i + 1}: no text found (scanned page and OCR unavailable or empty)")
+        if text:
+            sections.append((f"page {i + 1}", text))
+    return ParsedFile("pdf", sections, warnings=warnings)
 
-    Returns:
-    --------
-    str
-        A string containing the name of the CSV file and its content.
-    
-    Raises:
-    -------
-    FileNotFoundError:
-        If the specified CSV file does not exist.
-    pd.errors.ParserError:
-        If the CSV file cannot be parsed.
-    """
-    if not os.path.exists(csv_path):
-        raise FileNotFoundError(f"The file {csv_path} does not exist.")
-    
-    try:
-        df = pd.read_csv(csv_path)
-    except pd.errors.ParserError as e:
-        raise pd.errors.ParserError(f"Error reading CSV file: {str(e)}")
-    
-    text = df.to_string()
-    if len(text) > MAX_CONTENT_CHARS:
-        text = text[:MAX_CONTENT_CHARS] + f"\n... [truncated, showing ~{MAX_CONTENT_CHARS} chars of {len(df)} rows]"
-    data = f"CSV file name: {os.path.basename(csv_path).replace('.csv', '')}\nContent: {text}"
-    return data
 
-def get_txt_data(txt_path: str) -> str:
-    """
-    Retrieves the content of a text file.
+def _sheet(path: str, ext: str) -> ParsedFile:
+    sheets = {"csv": pd.read_csv(path)} if ext == ".csv" else pd.read_excel(path, sheet_name=None)
+    sections = []
+    for name, df in sheets.items():
+        # Each section repeats the header so every chunk is readable on its own.
+        for start in range(0, len(df), ROWS_PER_SECTION):
+            part = df.iloc[start:start + ROWS_PER_SECTION]
+            label = f"rows {start + 1}-{start + len(part)}" if ext == ".csv" else f"sheet '{name}' rows {start + 1}-{start + len(part)}"
+            sections.append((label, part.to_string()))
+    return ParsedFile("sheet", sections)
 
-    Parameters:
-    -----------
-    txt_path : str
-        The path to the text file.
 
-    Returns:
-    --------
-    str
-        A string containing the file name and the content of the text file.
-    
-    Raises:
-    -------
-    FileNotFoundError:
-        If the specified text file does not exist.
-    """
-    if not os.path.exists(txt_path):
-        raise FileNotFoundError(f"The file {txt_path} does not exist.")
-    
-    with open(txt_path, 'r', encoding='utf-8') as file:
-        text = file.read()
-
-    data = f"Text file name: {os.path.basename(txt_path).replace('.txt', '')}\nContent: {text}"
-    return data
-
-def get_image_data(image_path: str) -> Tuple[str, Dict[str, Dict[str, str]]]:
-    """
-    Processes an image by resizing it, extracting text using OCR, and converting it to a base64-encoded string.
-
-    Parameters:
-    -----------
-    image_path : str
-        The file path to the image.
-
-    Returns:
-    --------
-    Tuple[str, Dict[str, Dict[str, str]]]
-        A tuple containing:
-        - extracted_text: str
-            The text extracted from the image using OCR.
-        - data_dict: Dict[str, Dict[str, str]]
-            A dictionary with image data, including the base64-encoded image string.
-
-    Raises:
-    -------
-    FileNotFoundError:
-        If the specified image file does not exist.
-    OSError:
-        If the image file cannot be opened or processed.
-    """
-    if not os.path.exists(image_path):
-        raise FileNotFoundError(f"The file {image_path} does not exist.")
-
-    try:
-        image = Image.open(image_path)
-    except OSError as e:
-        raise OSError(f"Error opening image file: {str(e)}")
-
-    # Convert RGBA images to RGB to ensure consistency
-    if image.mode == 'RGBA':
-        image = image.convert('RGB')
-
-    image.thumbnail((512, 512))
-
-    # Extract text from the image using OCR
-    extracted_text = pytesseract.image_to_string(image)
-
-    # Convert the image to a base64-encoded string
-    buffered = BytesIO()
-    image.save(buffered, format="JPEG")
-    image_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
-
-    # Prepare the data dictionary
-    data_dict = {
-        "type": "image_url",
-        "image_url": {
-            "url": f"data:image/jpeg;base64,{image_base64}",
-        }
-    }
-
-    return extracted_text, data_dict
+def _image(path: str) -> ParsedFile:
+    image = Image.open(path)
+    image.seek(0)                  # first frame of animated GIFs
+    image = image.convert("RGB")   # JPEG only takes RGB/L; this covers P, LA, RGBA, 16-bit...
+    image.thumbnail((1024, 1024))
+    buf = BytesIO()
+    image.save(buf, format="JPEG", quality=85)
+    url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    text = _ocr(image)
+    return ParsedFile("image", [("ocr", text)] if text else [], image_url=url)

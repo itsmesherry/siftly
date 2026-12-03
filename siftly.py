@@ -1,212 +1,182 @@
-import os
-import uuid
+"""Siftly: ask questions across your PDFs, text files, spreadsheets and images."""
+import hashlib
 import logging
-from pymilvus import MilvusClient
-from sentence_transformers import SentenceTransformer
-from utils.api_utils import run_api, generate_description
-from utils.prompts import retrieval_prompt
-from typing import List, Dict, Union
+import os
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 
+from dotenv import load_dotenv
+from openai import OpenAI
+from pymilvus import MilvusClient
+
+from utils.parser import ParsedFile, parse
+from utils.prompts import ANSWER_PROMPT, DESCRIBE_PROMPT
+
+load_dotenv()
 logger = logging.getLogger(__name__)
 
-DEFAULT_VECTORSTORE = "instance/VECTORSTORE"
-DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
-DEFAULT_DIMENSION = 384
+CHUNK_CHARS = 1500
+CHUNK_OVERLAP = 200
+DESCRIBE_INPUT_CHARS = 6000
+EMBED_BATCH = 256
+
+
+@dataclass
+class Answer:
+    text: str
+    sources: List[str]                                   # file paths, best match first
+    hits: List[Dict] = field(default_factory=list)       # the passages the answer was built from
+
+    def __str__(self) -> str:
+        if not self.sources:
+            return self.text
+        return self.text + "\n\nSources:\n" + "\n".join(f"- {s}" for s in self.sources)
+
+
+def chunk(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> List[str]:
+    """Splits text into overlapping pieces of about `size` characters, breaking at whitespace."""
+    text = text.strip()
+    pieces, start = [], 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            cut = text.rfind(" ", start + size // 2, end)
+            end = cut if cut != -1 else end
+        pieces.append(text[start:end].strip())
+        if end == len(text):
+            break
+        start = max(end - overlap, start + 1)
+    return [p for p in pieces if p]
+
+
+def _doc_id(path: str) -> str:
+    return hashlib.sha1(path.encode()).hexdigest()[:16]
 
 
 class Siftly:
     """
-    AI-powered document query and retrieval system.
+    Indexes files into a local Milvus Lite database and answers questions about them.
 
-    Parameters:
-    -----------
-    vectorstore_path : str, optional
-        Path to the Milvus vector store. Default is "instance/VECTORSTORE".
-    embedding_model : str, optional
-        Name of the SentenceTransformer model. Default is "all-MiniLM-L6-v2".
-    dimension : int, optional
-        Embedding vector dimension. Must match the model. Default is 384.
+    Each file is stored as its text split into passages, plus one short description
+    written by the model (the description is what makes photos findable). A question
+    retrieves the closest passages, drops those below `min_score`, and the model
+    answers from what is left, citing them.
 
     Example:
-    --------
-    siftly = Siftly()
-    siftly.create_collection("my_docs")
-    siftly.add_document("my_docs", "report.pdf")
-    response = siftly.query("my_docs", "What is the revenue?")
+        siftly = Siftly()
+        siftly.add_document("my_docs", "report.pdf")
+        answer = siftly.query("my_docs", "What was revenue in Q3?")
+        print(answer.text, answer.sources)
     """
 
     def __init__(
         self,
-        vectorstore_path: str = DEFAULT_VECTORSTORE,
-        embedding_model: str = DEFAULT_EMBEDDING_MODEL,
-        dimension: int = DEFAULT_DIMENSION
+        db_path: str = "instance/siftly.db",
+        chat_model: str = "gpt-4o-mini",
+        embedding_model: str = "text-embedding-3-small",
+        min_score: float = 0.25,  # ponytail: cosine cutoff tuned by eye for text-embedding-3-small; raise it if unrelated files show up
     ):
-        os.makedirs(os.path.dirname(vectorstore_path) or ".", exist_ok=True)
-        self.dimension = dimension
-        self.model = SentenceTransformer(embedding_model)
-        try:
-            self.vdb_client = MilvusClient(vectorstore_path)
-        except Exception as e:
-            raise ConnectionError(f"Failed to connect to Milvus at '{vectorstore_path}': {e}")
+        if not db_path.endswith(".db"):
+            raise ValueError(f"db_path must end in .db (Milvus Lite requires it), got '{db_path}'")
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        self.db = MilvusClient(db_path)
+        self.chat_model = chat_model
+        self.embedding_model = embedding_model
+        self.min_score = min_score
+        self._client: Optional[OpenAI] = None
 
-    def _get_text_embedding(self, text: str) -> List[float]:
-        """Generates an embedding vector from the input text."""
-        return self.model.encode(text).tolist()
+    @property
+    def client(self) -> OpenAI:
+        if self._client is None:
+            self._client = OpenAI(max_retries=3)  # reads OPENAI_API_KEY and raises clearly if missing
+        return self._client
 
-    def create_collection(self, collection_name: str) -> None:
-        """Creates a collection in Milvus if it does not already exist."""
-        try:
-            if not self.vdb_client.has_collection(collection_name=collection_name):
-                self.vdb_client.create_collection(
-                    collection_name=collection_name,
-                    dimension=self.dimension
-                )
-        except Exception as e:
-            raise RuntimeError(f"Failed to create collection '{collection_name}': {e}")
+    # --- model calls (the only two places that talk to OpenAI) ---
 
-    def add_document(self, collection_name: str, path: str) -> None:
+    def _embed(self, texts: List[str]) -> List[List[float]]:
+        vectors = []
+        for i in range(0, len(texts), EMBED_BATCH):
+            resp = self.client.embeddings.create(model=self.embedding_model, input=texts[i:i + EMBED_BATCH])
+            vectors += [d.embedding for d in resp.data]
+        return vectors
+
+    def _chat(self, messages: List[Dict]) -> str:
+        resp = self.client.chat.completions.create(model=self.chat_model, messages=messages)
+        return resp.choices[0].message.content or ""
+
+    # --- indexing ---
+
+    def _describe(self, parsed: ParsedFile, name: str) -> Optional[str]:
+        text = "\n\n".join(t for _, t in parsed.sections)[:DESCRIBE_INPUT_CHARS]
+        if parsed.image_url:
+            content = [{"type": "text", "text": f"File name: {name}\nText found by OCR:\n{text or '(none)'}"},
+                       {"type": "image_url", "image_url": {"url": parsed.image_url}}]
+        elif text:
+            content = f"File name: {name}\n\n{text}"
+        else:
+            return None
+        return self._chat([{"role": "system", "content": DESCRIBE_PROMPT}, {"role": "user", "content": content}])
+
+    def add_document(self, collection: str, path: str) -> int:
         """
-        Adds a document to the Milvus collection.
-
-        Parameters:
-        -----------
-        collection_name : str
-            The name of the collection to add the document to.
-        path : str
-            The path to the document file.
+        Indexes a file, replacing any earlier copy of it. Returns how many passages were stored.
+        Raises ValueError for unsupported files or files with no readable content.
         """
-        if not self.vdb_client.has_collection(collection_name=collection_name):
-            self.create_collection(collection_name)
+        path = os.path.abspath(path)
+        name = os.path.basename(path)
+        parsed = parse(path)
+        for warning in parsed.warnings:
+            logger.warning("%s: %s", name, warning)
 
-        description, text = generate_description(path)
-        vector = self._get_text_embedding(description)
-        idx = uuid.uuid4().int % (2**63)
+        records = [("passage", loc, piece) for loc, text in parsed.sections for piece in chunk(text)]
+        description = self._describe(parsed, name)
+        if description:
+            records.insert(0, ("description", "whole file", description))
+        if not records:
+            raise ValueError(f"No readable content in '{path}'")
 
-        metadata = {
-            "type": os.path.splitext(path)[1].lstrip('.').lower(),
-            "description": description,
-            "content": text,
-            "path": path
-        }
+        # The file name goes into what is embedded so "the bathroom pdf" finds bathroom.pdf.
+        vectors = self._embed([f"{name} ({loc}): {text}" for _, loc, text in records])
+        if not self.db.has_collection(collection):
+            self.db.create_collection(collection, dimension=len(vectors[0]), auto_id=True)
+        self.remove_document(collection, path)
+        doc_id = _doc_id(path)
+        self.db.insert(collection, [
+            {"vector": v, "doc_id": doc_id, "path": path, "kind": kind, "loc": loc, "text": text}
+            for v, (kind, loc, text) in zip(vectors, records)
+        ])
+        return len(records)
 
-        data = [{
-            "id": idx,
-            "vector": vector,
-            "metadata": metadata
-        }]
+    def remove_document(self, collection: str, path: str) -> None:
+        if self.db.has_collection(collection):
+            self.db.delete(collection, filter=f'doc_id == "{_doc_id(os.path.abspath(path))}"')
 
-        try:
-            self.vdb_client.insert(
-                collection_name=collection_name,
-                data=data,
-                timeout=120
-            )
-        except Exception as e:
-            raise RuntimeError(f"Failed to insert document '{path}' into '{collection_name}': {e}")
+    def delete_collection(self, collection: str) -> None:
+        if self.db.has_collection(collection):
+            self.db.drop_collection(collection)
 
-    def delete_collection(self, collection_name: str) -> None:
-        """Deletes a collection from Milvus."""
-        try:
-            if self.vdb_client.has_collection(collection_name=collection_name):
-                self.vdb_client.drop_collection(collection_name=collection_name)
-        except Exception as e:
-            raise RuntimeError(f"Failed to delete collection '{collection_name}': {e}")
+    # --- querying ---
 
-    def retrieve_document(
-        self,
-        collection_name: str,
-        text: str,
-        top_k: int = 3
-    ) -> List[Dict[str, Union[str, int]]]:
-        """
-        Retrieves documents from a Milvus collection based on a text query.
+    def search(self, collection: str, question: str, top_k: int = 5) -> List[Dict]:
+        """Returns the passages most similar to the question, above `min_score`, best first."""
+        if not self.db.has_collection(collection):
+            raise ValueError(f"Collection '{collection}' does not exist. Add documents to it first.")
+        results = self.db.search(collection, self._embed([question]), limit=top_k,
+                                 output_fields=["path", "kind", "loc", "text"])
+        return [{"score": hit["distance"], **hit["entity"]} for hit in results[0] if hit["distance"] >= self.min_score]
 
-        Parameters:
-        -----------
-        collection_name : str
-            The name of the collection to retrieve documents from.
-        text : str
-            The query text to search for in the documents.
-        top_k : int, optional
-            The number of top documents to retrieve. Default is 3.
-
-        Returns:
-        --------
-        List[Dict[str, Union[str, int]]]
-            A list of dictionaries containing the metadata of the retrieved documents.
-        """
-        if not self.vdb_client.has_collection(collection_name=collection_name):
-            raise ValueError(f"Collection '{collection_name}' does not exist. Create it and add documents first.")
-
-        vector = self._get_text_embedding(text)
-
-        try:
-            results = self.vdb_client.search(
-                collection_name=collection_name,
-                data=[vector],
-                output_fields=["metadata"],
-                limit=top_k
-            )
-        except Exception as e:
-            raise RuntimeError(f"Failed to search collection '{collection_name}': {e}")
-
-        return results[0] if results else []
-
-    def query(
-        self,
-        collection_name: str,
-        user_query: str,
-        top_k: int = 3,
-        verbose: bool = False
-    ) -> str:
-        """
-        Retrieves the relevant documents and returns the response from the LLM.
-
-        Parameters:
-        -----------
-        collection_name : str
-            Name of the collection to retrieve documents from.
-        user_query : str
-            The query string from the user.
-        top_k : int, optional
-            The number of top documents to retrieve, by default 3.
-        verbose : bool, optional
-            Whether to log the search results, by default False.
-
-        Returns:
-        --------
-        str
-            The response from the LLM.
-        """
-        search_results = self.retrieve_document(
-            collection_name=collection_name,
-            text=user_query,
-            top_k=top_k
+    def query(self, collection: str, question: str, top_k: int = 5) -> Answer:
+        hits = self.search(collection, question, top_k)
+        if not hits:
+            return Answer("No relevant documents found.", [])
+        # Documents go in the user turn, marked as data, so text inside a file can't pose as instructions.
+        docs = "\n\n".join(
+            f'<document index="{i}" file="{os.path.basename(h["path"])}" location="{h["loc"]}">\n{h["text"]}\n</document>'
+            for i, h in enumerate(hits, 1)
         )
-
-        document_texts = [
-            f"Document {idx + 1}:\n"
-            f"  Description: {result['entity']['metadata']['description']}\n"
-            f"  Content: {result['entity']['metadata']['content']}\n"
-            f"  Path: {result['entity']['metadata']['path']}"
-            for idx, result in enumerate(search_results)
-        ]
-
-        if verbose:
-            for result in search_results:
-                logger.info(result)
-
-        documents_block = "\n\n".join(document_texts)
-        system_message = (
-            "You are an AI that answers questions based on document content.\n\n"
-            f"{retrieval_prompt.strip()}\n\n"
-            f"--- Retrieved Documents ---\n{documents_block}"
-        )
-
-        conversation = [
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": user_query}
-        ]
-
-        response = run_api(conversation)
-        return response
+        text = self._chat([
+            {"role": "system", "content": ANSWER_PROMPT},
+            {"role": "user", "content": f"{docs}\n\nQuestion: {question}"},
+        ])
+        sources = list(dict.fromkeys(h["path"] for h in hits))
+        return Answer(text, sources, hits)

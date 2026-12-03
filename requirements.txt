@@ -1,13 +1,10 @@
-# apt update
-# apt install tesseract-ocr
-# apt install libtesseract-dev
-
-python-dotenv
-sentence_transformers
-pymilvus
-pytesseract
-PyPDF2
-openai
-pandas
-Pillow
-openpyxl
+# System dependency for OCR (images, scanned PDFs): see README. Without it, OCR is skipped.
+openai>=1.40,<4
+pymilvus[milvus_lite]>=2.4.2,<4
+pypdf>=4,<8
+pypdfium2>=4,<6
+pytesseract>=0.3.10,<0.4
+pandas>=2,<4
+openpyxl>=3.1,<4
+Pillow>=10,<14
+python-dotenv>=1,<2

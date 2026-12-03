@@ -6,37 +6,41 @@
 
 ### Supported Document Formats
 
-- **PDF** (`.pdf`)
-- **Text** (`.txt`)
-- **CSV** (`.csv`)
-- **Excel** (`.xlsx`)
-- **Image** (`.png`, `.jpg`, `.jpeg`, `.gif`)
+- **PDF** (`.pdf`), including scanned pages (OCR)
+- **Text** (`.txt`, `.md`)
+- **Spreadsheets** (`.csv`, `.xlsx`, every sheet)
+- **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tiff`)
 
 ## Motivation
 
-When working with textual and image data, I discovered that cosine similarity does not perform well for images. Even when using embedding models like CLIP for both images and text, the latent spaces differ significantly, leading to inaccurate similarity measures.
+Embedding images and text in one space (e.g. CLIP) gives poor similarity scores across the two. Siftly turns everything into text first, so one text index serves every file type.
 
-## Approach
+## How it works
 
-For images, I use PyTesseract to extract text, followed by the OpenAI API to generate a description of the image. The embeddings of these descriptions are then stored in a vector database. A similar approach is applied to text documents, where a description is generated using the OpenAI API, and its embeddings are stored in the vector database.
+**Indexing** (`add_document`):
 
-## Metadata
+1. The file is parsed into sections that remember where they came from (`page 3`, `sheet 'Q3' rows 51-100`). PDF pages with no text layer are rendered and OCR'd.
+2. Sections are split into ~1,500-character passages with overlap.
+3. The model writes a short, factual description of the whole file. For images it looks at the picture itself; this is what makes photos findable.
+4. The passages and the description are embedded (`text-embedding-3-small`) and stored in a local Milvus Lite database. Adding a file again replaces its old entries.
 
-Each record in the vector database contains the following metadata:
+**Answering** (`query`):
 
-- **Type**
-- **Description**
-- **Content**
-- **Path**
+1. The question is embedded and the closest passages are found.
+2. Passages scoring below `min_score` are dropped. If none are left, Siftly says so without calling the model.
+3. The model answers from the remaining passages only, citing them as `[1]`, `[2]`. Document text is passed as untrusted data, never as instructions.
+4. You get an `Answer` with `.text`, `.sources` (file paths, best first) and `.hits` (the passages used, with scores and locations).
 
-## Retrieval Process
+## Limits
 
-The top K documents' metadata is incorporated into the chat history along with the system prompt for the OpenAI API. A retrieval prompt is then added, and the response includes the answer to the query as well as the path to the relevant document.
+- Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
+- `min_score` (default 0.25) is a tuning knob. Raise it if unrelated files show up, lower it if relevant ones are missed.
+- File contents are sent to OpenAI to be described and embedded. Don't index secrets.
 
 ## Prerequisites
 
 - **Python** 3.9+
-- **Tesseract OCR** (system dependency for image text extraction)
+- **Tesseract OCR** (optional: text in images and scanned PDFs; skipped if not installed)
 - **OpenAI API key**
 
 ### Install Tesseract
@@ -83,15 +87,24 @@ pip install -r requirements.txt
 ```python
 from siftly import Siftly
 
-siftly = Siftly()
+siftly = Siftly()  # stores its index in instance/siftly.db
 
-# Add a document to the collection
 siftly.add_document("my_docs", "path/to/report.pdf")
+siftly.add_document("my_docs", "path/to/receipt.jpg")
 
-# Query the collection
-response = siftly.query("my_docs", "What is the revenue?")
-print(response)
+answer = siftly.query("my_docs", "What is the revenue?")
+print(answer)          # the answer, then its sources
+answer.sources         # ['/abs/path/to/report.pdf']
+answer.hits            # passages used, with score and location
 
-# Delete the collection
+siftly.remove_document("my_docs", "path/to/receipt.jpg")
 siftly.delete_collection("my_docs")
 ```
+
+## Tests
+
+```bash
+python test_siftly.py
+```
+
+Runs offline: real parsing and a real Milvus Lite database, with fake embeddings and model replies.
