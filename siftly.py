@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 CHUNK_CHARS = 1500
 CHUNK_OVERLAP = 200
 DESCRIBE_INPUT_CHARS = 6000
+LEGACY_EMBEDDER = "openai/text-embedding-3-small"
 
 
 @dataclass
@@ -48,6 +49,26 @@ def chunk(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> L
             break
         start = max(end - overlap, start + 1)
     return [p for p in pieces if p]
+
+
+def cited_indexes(text: str) -> List[int]:
+    """Citation numbers in order: "[2][3]", "[1, 3]" and "[1-3]" all count."""
+    found = []
+    for group in re.findall(r"\[(\d+(?:\s*[,\-–]\s*\d+)*)\]", text):
+        for part in group.split(","):
+            nums = [int(n) for n in re.findall(r"\d+", part)]
+            a, b = nums[0], nums[-1]  # "3" or a range "1-3"
+            found += range(a, b + 1) if 0 <= b - a < 100 else [a, b]
+    return found
+
+
+def _attr(value: str) -> str:
+    return value.replace('"', "'").replace("<", "(").replace(">", ")")
+
+
+def _untag(text: str) -> str:
+    """Stops file text from closing or opening a <document> block in the prompt."""
+    return re.sub(r"<(/?)(document)", r"<\1_\2", text, flags=re.IGNORECASE)
 
 
 def _doc_id(path: str) -> str:
@@ -87,7 +108,6 @@ class Siftly:
         self.embedder = embedder or OpenAIEmbedder()
         self.min_score = self.embedder.min_score if min_score is None else min_score
         self._client: Optional[OpenAI] = None
-        self._loaded = set()
 
     @property
     def client(self) -> OpenAI:
@@ -103,12 +123,12 @@ class Siftly:
         """True if the collection exists. Raises if it was built with a different embedder."""
         if not self.db.has_collection(collection):
             return False
-        if collection not in self._loaded:  # collections from an earlier run start unloaded
-            self.db.load_collection(collection)
-            self._loaded.add(collection)
+        self.db.load_collection(collection)  # collections from an earlier run start unloaded; reloading is a no-op
         rows = self.db.query(collection, filter='doc_id != ""', limit=1, output_fields=["embedder"])
-        if rows and rows[0].get("embedder") != self.embedder.name:
-            raise ValueError(f"Collection '{collection}' was built with {rows[0].get('embedder')}, "
+        # Records written before embedders were pluggable carry no name; they used OpenAI's default.
+        built_with = rows[0].get("embedder") or LEGACY_EMBEDDER if rows else None
+        if built_with and built_with != self.embedder.name:
+            raise ValueError(f"Collection '{collection}' was built with {built_with}, "
                              f"not {self.embedder.name}. Use that embedder or a new collection.")
         return True
 
@@ -152,15 +172,20 @@ class Siftly:
         if not records:
             raise ValueError(f"No readable content in '{path}'")
 
-        if not exists:
-            self.db.create_collection(collection, dimension=len(vectors[0]), auto_id=True)
-        self.remove_document(collection, path)
         doc_id = _doc_id(path)
+        if exists:
+            old_ids = [r["id"] for r in self.db.query(collection, filter=f'doc_id == "{doc_id}"', output_fields=["id"])]
+        else:
+            self.db.create_collection(collection, dimension=len(vectors[0]), auto_id=True)
+            old_ids = []
+        # Insert before deleting the old copy, so a failed insert leaves the file as it was.
         self.db.insert(collection, [
             {"vector": v, "doc_id": doc_id, "path": path, "kind": kind, "loc": loc,
              "text": text, "image": image, "embedder": self.embedder.name}
             for v, (kind, loc, text, image) in zip(vectors, records)
         ])
+        if old_ids:
+            self.db.delete(collection, ids=old_ids)
         return len(records)
 
     def remove_document(self, collection: str, path: str) -> None:
@@ -189,14 +214,14 @@ class Siftly:
         # Matched images are attached so the chat model can look at them.
         parts = []
         for i, h in enumerate(hits, 1):
-            parts.append({"type": "text", "text": f'<document index="{i}" file="{os.path.basename(h["path"])}" '
-                                                  f'location="{h["loc"]}">\n{h["text"]}'})
+            parts.append({"type": "text", "text": f'<document index="{i}" file="{_attr(os.path.basename(h["path"]))}" '
+                                                  f'location="{_attr(h["loc"])}">\n{_untag(h["text"])}'})
             if h.get("image"):
                 parts.append({"type": "image_url", "image_url": {"url": h["image"]}})
             parts.append({"type": "text", "text": "</document>"})
         parts.append({"type": "text", "text": f"Question: {question}"})
         text = self._chat([{"role": "system", "content": ANSWER_PROMPT}, {"role": "user", "content": parts}])
-        # Sources are the files the answer cites; if it cites none, every file it was shown.
-        cited = [hits[int(n) - 1] for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(hits)]
-        sources = list(dict.fromkeys(h["path"] for h in (cited or hits)))
+        # Sources are only the files the answer cites. An answer citing nothing (e.g. "the documents
+        # don't say") has no sources; what was retrieved is still in `hits`.
+        sources = list(dict.fromkeys(hits[n - 1]["path"] for n in cited_indexes(text) if 0 < n <= len(hits)))
         return Answer(text, sources, hits)

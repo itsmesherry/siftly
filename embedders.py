@@ -9,6 +9,7 @@ Every embedder has:
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import List
@@ -18,14 +19,21 @@ from openai import OpenAI
 Vector = List[float]
 
 
-def post_json(url: str, body: dict, headers: dict) -> dict:
+def post_json(url: str, body: dict, headers: dict, attempts: int = 4) -> dict:
+    """POSTs JSON, retrying rate limits (429), server errors (5xx) and network errors with backoff."""
     req = urllib.request.Request(url, json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", **headers})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{url} returned {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            if (e.code != 429 and e.code < 500) or attempt == attempts - 1:
+                raise RuntimeError(f"{url} returned {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+        except urllib.error.URLError:
+            if attempt == attempts - 1:
+                raise
+        time.sleep(2 ** attempt)  # 1, 2, 4 seconds
 
 
 def _key(env: str) -> str:
@@ -54,9 +62,6 @@ class OpenAIEmbedder:
             vectors += [d.embedding for d in resp.data]
         return vectors
 
-    def embed_images(self, urls: List[str]) -> List[Vector]:
-        raise NotImplementedError("OpenAI embeddings are text only")
-
 
 class CohereEmbedder:
     """Cohere Embed: text and images in one space. Needs COHERE_API_KEY."""
@@ -69,12 +74,11 @@ class CohereEmbedder:
     def __init__(self, model: str = "embed-v4.0"):
         self.model = model
         self.name = f"cohere/{model}"
-        self.post = post_json  # swapped out in tests
 
     def _embed(self, **body) -> List[Vector]:
         body = {"model": self.model, "embedding_types": ["float"], **body}
         auth = {"Authorization": f"Bearer {_key('COHERE_API_KEY')}"}
-        return self.post(self.URL, body, auth)["embeddings"]["float"]
+        return post_json(self.URL, body, auth)["embeddings"]["float"]
 
     def embed_texts(self, texts: List[str], query: bool = False) -> List[Vector]:
         input_type = "search_query" if query else "search_document"
@@ -98,7 +102,6 @@ class GeminiEmbedder:
         self.model = model
         self.name = f"gemini/{model}"
         self.url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
-        self.post = post_json  # swapped out in tests
 
     def _embed(self, parts: List[dict]) -> List[Vector]:
         # One request per item: several parts inside one request would be merged into a single vector.
@@ -106,7 +109,7 @@ class GeminiEmbedder:
         for i in range(0, len(parts), self.BATCH):
             body = {"requests": [{"model": f"models/{self.model}", "content": {"parts": [p]}}
                                  for p in parts[i:i + self.BATCH]]}
-            resp = self.post(self.url, body, {"x-goog-api-key": _key("GEMINI_API_KEY")})
+            resp = post_json(self.url, body, {"x-goog-api-key": _key("GEMINI_API_KEY")})
             vectors += [e["values"] for e in resp["embeddings"]]
         return vectors
 

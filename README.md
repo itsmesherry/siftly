@@ -29,7 +29,7 @@ Embedding images and text in one space (e.g. CLIP) gives poor similarity scores 
 1. The question is embedded and the closest passages are found.
 2. Passages scoring below `min_score` are dropped. If none are left, Siftly says so without calling the model.
 3. The model answers from the remaining passages only, citing them as `[1]`, `[2]`. Document text is passed as untrusted data, never as instructions.
-4. You get an `Answer` with `.text`, `.sources` (file paths, best first) and `.hits` (the passages used, with scores and locations).
+4. You get an `Answer` with `.text`, `.sources` (the files the answer cites, in citation order; empty if it cites none, e.g. when the documents don't contain the answer) and `.hits` (everything retrieved, with scores and locations).
 
 ## Embedders
 
@@ -52,7 +52,7 @@ The chat model that writes answers is always OpenAI, so `OPENAI_API_KEY` is need
 
 - Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
 - `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.40, Cohere 0.15, Gemini 0.56) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
-- File contents are sent to OpenAI to be described and embedded. Don't index secrets.
+- File contents are sent to OpenAI to be described and answered from, and to your embedding provider (OpenAI, Cohere or Google) to be embedded. Don't index secrets.
 
 ## Prerequisites
 
