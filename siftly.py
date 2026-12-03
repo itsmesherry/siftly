@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -24,7 +25,7 @@ DESCRIBE_INPUT_CHARS = 6000
 @dataclass
 class Answer:
     text: str
-    sources: List[str]                                   # file paths, best match first
+    sources: List[str]                                   # files the answer cites, in citation order
     hits: List[Dict] = field(default_factory=list)       # the passages the answer was built from
 
     def __str__(self) -> str:
@@ -195,5 +196,7 @@ class Siftly:
             parts.append({"type": "text", "text": "</document>"})
         parts.append({"type": "text", "text": f"Question: {question}"})
         text = self._chat([{"role": "system", "content": ANSWER_PROMPT}, {"role": "user", "content": parts}])
-        sources = list(dict.fromkeys(h["path"] for h in hits))
+        # Sources are the files the answer cites; if it cites none, every file it was shown.
+        cited = [hits[int(n) - 1] for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(hits)]
+        sources = list(dict.fromkeys(h["path"] for h in (cited or hits)))
         return Answer(text, sources, hits)

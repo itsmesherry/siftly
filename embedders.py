@@ -38,7 +38,8 @@ def _key(env: str) -> str:
 class OpenAIEmbedder:
     """Text only. Images are found through the description the chat model writes for them."""
     multimodal = False
-    min_score = 0.25  # ponytail: estimated, not yet measured on live data
+    # ponytail: measured on a small live test: true matches 0.46-0.63, unrelated questions up to 0.36
+    min_score = 0.40
 
     def __init__(self, model: str = "text-embedding-3-small"):
         self.model = model

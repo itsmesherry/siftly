@@ -83,6 +83,16 @@ def test_all():
         assert "<document" in user_text and "warehouse" in user_text
         assert "warehouse" not in s.last_messages[0]["content"]       # file text stays out of the system prompt
         assert s.query("c", "sunset picture").sources[0] == gif
+        # Sources follow the citations: several files are retrieved, the answer cites only one.
+        q = "warehouse lease sunset picture"
+        shown = {h["path"] for h in s.search("c", q, top_k=8)}
+        assert {txt, gif} <= shown
+        i = next(n for n, h in enumerate(s.search("c", q, top_k=8), 1) if h["path"] == txt)
+        s._chat = lambda m: f"the lease renews in March [{i}]"
+        assert s.query("c", q, top_k=8).sources == [txt]
+        s._chat = lambda m: "no citations here"                       # none cited -> every file shown
+        assert set(s.query("c", q, top_k=8).sources) == shown
+        del s._chat
         assert s.query("c", "zebra quantum").sources == []            # nothing relevant -> no LLM call, no sources
 
         s.remove_document("c", txt)

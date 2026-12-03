@@ -51,7 +51,7 @@ The chat model that writes answers is always OpenAI, so `OPENAI_API_KEY` is need
 ## Limits
 
 - Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
-- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.25, Cohere 0.15, Gemini 0.56) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
+- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.40, Cohere 0.15, Gemini 0.56) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
 - File contents are sent to OpenAI to be described and embedded. Don't index secrets.
 
 ## Prerequisites
