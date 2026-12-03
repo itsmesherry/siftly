@@ -39,6 +39,7 @@ Pick one per collection. Vectors from different models can't be compared, so Sif
 |---|---|---|
 | `OpenAIEmbedder()` (default, `text-embedding-3-small`) | via a written description | `OPENAI_API_KEY` |
 | `CohereEmbedder()` (`embed-v4.0`) | embedded directly, same space as text | `COHERE_API_KEY` |
+| `GeminiEmbedder()` (`gemini-embedding-2`) | embedded directly, same space as text | `GEMINI_API_KEY` |
 
 ```python
 from embedders import CohereEmbedder
@@ -50,7 +51,7 @@ The chat model that writes answers is always OpenAI, so `OPENAI_API_KEY` is need
 ## Limits
 
 - Questions that need arithmetic over a whole spreadsheet ("total revenue for 2024") aren't reliable: Siftly retrieves rows, it doesn't run queries.
-- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.25, Cohere 0.15) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
+- `min_score` drops weak matches before the model sees them. Each embedder has its own default (OpenAI 0.25, Cohere 0.15, Gemini 0.56) because they score on different scales. It only filters obvious junk: loosely related files can score as high as true matches, so the answer model makes the final call. Raise it if unrelated files show up, lower it if relevant ones are missed.
 - File contents are sent to OpenAI to be described and embedded. Don't index secrets.
 
 ## Prerequisites
@@ -85,6 +86,7 @@ Create a `.env` file in the project root:
 ```
 OPENAI_API_KEY=your-api-key-here
 COHERE_API_KEY=your-api-key-here   # only for CohereEmbedder
+GEMINI_API_KEY=your-api-key-here   # only for GeminiEmbedder
 ```
 
 Or export it directly:

@@ -10,7 +10,7 @@ import tempfile
 
 from PIL import Image
 
-from embedders import CohereEmbedder
+from embedders import CohereEmbedder, GeminiEmbedder
 from siftly import Siftly, chunk
 
 
@@ -117,7 +117,7 @@ def test_cohere_requests():
     os.environ.setdefault("COHERE_API_KEY", "test")
     sent = []
     e = CohereEmbedder()
-    e.post = lambda url, body, key: sent.append(body) or {"embeddings": {"float": [[0.1]] * len(body.get("texts") or body["images"])}}
+    e.post = lambda url, body, headers: sent.append(body) or {"embeddings": {"float": [[0.1]] * len(body.get("texts") or body["images"])}}
     assert len(e.embed_texts([f"t{i}" for i in range(100)])) == 100
     assert [len(b["texts"]) for b in sent] == [96, 4] and sent[0]["input_type"] == "search_document"
     e.embed_texts(["q"], query=True)
@@ -127,7 +127,24 @@ def test_cohere_requests():
                         "images": ["data:image/jpeg;base64,AAAA"], "input_type": "image"}
 
 
+def test_gemini_requests():
+    os.environ.setdefault("GEMINI_API_KEY", "test")
+    sent = []
+    e = GeminiEmbedder()
+    e.post = lambda url, body, headers: sent.append((url, body, headers)) or {"embeddings": [{"values": [0.1]}] * len(body["requests"])}
+    assert len(e.embed_texts([f"t{i}" for i in range(150)])) == 150
+    assert [len(b["requests"]) for _, b, _ in sent] == [100, 50]
+    url, body, headers = sent[0]
+    assert url.endswith("/models/gemini-embedding-2:batchEmbedContents") and set(headers) == {"x-goog-api-key"}
+    assert body["requests"][0] == {"model": "models/gemini-embedding-2", "content": {"parts": [{"text": "title: none | text: t0"}]}}
+    e.embed_texts(["q"], query=True)
+    assert sent[-1][1]["requests"][0]["content"]["parts"][0]["text"] == "task: search result | query: q"
+    e.embed_images(["data:image/jpeg;base64,AAAA"])
+    assert sent[-1][1]["requests"][0]["content"]["parts"] == [{"inline_data": {"mime_type": "image/jpeg", "data": "AAAA"}}]
+
+
 if __name__ == "__main__":
     test_all()
     test_cohere_requests()
+    test_gemini_requests()
     print("ok")

@@ -18,9 +18,9 @@ from openai import OpenAI
 Vector = List[float]
 
 
-def post_json(url: str, body: dict, api_key: str) -> dict:
-    req = urllib.request.Request(url, json.dumps(body).encode(), method="POST", headers={
-        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+def post_json(url: str, body: dict, headers: dict) -> dict:
+    req = urllib.request.Request(url, json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", **headers})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             return json.load(resp)
@@ -72,7 +72,8 @@ class CohereEmbedder:
 
     def _embed(self, **body) -> List[Vector]:
         body = {"model": self.model, "embedding_types": ["float"], **body}
-        return self.post(self.URL, body, _key("COHERE_API_KEY"))["embeddings"]["float"]
+        auth = {"Authorization": f"Bearer {_key('COHERE_API_KEY')}"}
+        return self.post(self.URL, body, auth)["embeddings"]["float"]
 
     def embed_texts(self, texts: List[str], query: bool = False) -> List[Vector]:
         input_type = "search_query" if query else "search_document"
@@ -82,3 +83,41 @@ class CohereEmbedder:
     def embed_images(self, urls: List[str]) -> List[Vector]:
         # ponytail: one image per call keeps us under the 20MB request cap; batch if indexing many photos gets slow
         return [v for url in urls for v in self._embed(images=[url], input_type="image")]
+
+
+class GeminiEmbedder:
+    """Google Gemini Embedding 2: text and images in one space. Needs GEMINI_API_KEY."""
+    multimodal = True
+    # ponytail: measured on a small live test: scores bunch together (true matches 0.60-0.76,
+    # unrelated questions 0.51-0.61), so this only drops obvious junk; the answer model judges the rest
+    min_score = 0.56
+    BATCH = 100
+
+    def __init__(self, model: str = "gemini-embedding-2"):
+        self.model = model
+        self.name = f"gemini/{model}"
+        self.url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
+        self.post = post_json  # swapped out in tests
+
+    def _embed(self, parts: List[dict]) -> List[Vector]:
+        # One request per item: several parts inside one request would be merged into a single vector.
+        vectors = []
+        for i in range(0, len(parts), self.BATCH):
+            body = {"requests": [{"model": f"models/{self.model}", "content": {"parts": [p]}}
+                                 for p in parts[i:i + self.BATCH]]}
+            resp = self.post(self.url, body, {"x-goog-api-key": _key("GEMINI_API_KEY")})
+            vectors += [e["values"] for e in resp["embeddings"]]
+        return vectors
+
+    def embed_texts(self, texts: List[str], query: bool = False) -> List[Vector]:
+        # This model has no task_type field; the docs ask for these prefixes instead.
+        # Measured: without them, text queries stop finding images.
+        prefix = "task: search result | query: " if query else "title: none | text: "
+        return self._embed([{"text": prefix + t} for t in texts])
+
+    def embed_images(self, urls: List[str]) -> List[Vector]:
+        parts = []
+        for url in urls:  # "data:image/jpeg;base64,<data>"
+            header, data = url.split(",", 1)
+            parts.append({"inline_data": {"mime_type": header[5:].split(";")[0], "data": data}})
+        return self._embed(parts)
