@@ -24,16 +24,17 @@ class FakeEmbedder:
 
     min_score = 0.25
 
-    def __init__(self, multimodal=False):
+    def __init__(self, multimodal=False, dimension=1024):
         self.multimodal = multimodal
         self.name = f"fake/{'mm' if multimodal else 'text'}"
+        self.dimension = dimension
 
     def embed_texts(self, texts, query=False):
         vectors = []
         for t in texts:
-            v = [0.0] * 1024
+            v = [0.0] * self.dimension
             for word in re.findall(r"[a-z]+", t.lower()):
-                v[int(hashlib.md5(word.encode()).hexdigest(), 16) % 1024] += 1
+                v[int(hashlib.md5(word.encode()).hexdigest(), 16) % self.dimension] += 1
             n = math.sqrt(sum(x * x for x in v)) or 1
             vectors.append([x / n for x in v])
         return vectors
@@ -57,8 +58,8 @@ class OfflineSiftly(Siftly):
 def raises(fn, exc=ValueError):
     try:
         fn()
-    except exc:
-        return True
+    except exc as error:
+        return error
     raise AssertionError(f"expected {exc.__name__}")
 
 
@@ -154,6 +155,29 @@ def test_all():
     assert all(len(p) <= 1500 for p in pieces) and len(pieces) > 3
 
 
+def test_empty_collection_vector_dimension():
+    with tempfile.TemporaryDirectory() as d:
+        s = OfflineSiftly(os.path.join(d, "dimensions.db"), embedder=FakeEmbedder())
+        path = os.path.join(d, "notes.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("The lease renews in March.")
+
+        assert s.add_document("c", path) == 2
+        s.remove_document("c", path)
+
+        s.embedder = FakeEmbedder(dimension=256)
+        s.embedder.name = "fake/smaller"
+        error = raises(lambda: s.add_document("c", path))
+        assert "Collection 'c'" in str(error) and "fake/smaller" in str(error)
+        assert "1024" in str(error) and "256" in str(error)
+        assert not s.db.query("c", filter='doc_id != ""', output_fields=["id"])
+
+        s.embedder = FakeEmbedder()
+        s.embedder.name = "fake/same-size"
+        assert s.add_document("c", path) == 2
+        assert s.search("c", "lease renews")[0]["path"] == path
+
+
 @contextlib.contextmanager
 def fake_post(fn):
     """Replaces embedders.post_json with `fn` for the duration of the block."""
@@ -213,6 +237,7 @@ def test_post_json_retries():
 
 if __name__ == "__main__":
     test_all()
+    test_empty_collection_vector_dimension()
     test_cohere_requests()
     test_gemini_requests()
     test_post_json_retries()

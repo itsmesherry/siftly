@@ -148,7 +148,7 @@ class Siftly:
     def add_document(self, collection: str, path: str) -> int:
         """
         Indexes a file, replacing any earlier copy of it. Returns how many records were stored.
-        Raises ValueError for unsupported files or files with no readable content.
+        Raises ValueError for unsupported files, files with no readable content, or incompatible embedders.
         """
         path = os.path.abspath(path)
         name = os.path.basename(path)
@@ -174,6 +174,14 @@ class Siftly:
 
         doc_id = _doc_id(path)
         if exists:
+            fields = self.db.describe_collection(collection)["fields"]
+            vector_field = next(field for field in fields if field["name"] == "vector")
+            dimension = int(vector_field["params"]["dim"])
+            for vector in vectors:
+                if len(vector) != dimension:
+                    raise ValueError(f"Collection '{collection}' expects vectors of dimension {dimension}, "
+                                     f"but {self.embedder.name} produced one of dimension {len(vector)}. "
+                                     "Use a compatible embedder or a new collection.")
             old_ids = [r["id"] for r in self.db.query(collection, filter=f'doc_id == "{doc_id}"', output_fields=["id"])]
         else:
             self.db.create_collection(collection, dimension=len(vectors[0]), auto_id=True)
