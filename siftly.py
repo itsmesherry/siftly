@@ -132,6 +132,17 @@ class Siftly:
                              f"not {self.embedder.name}. Use that embedder or a new collection.")
         return True
 
+    def _check_vector_dimension(self, collection: str, vectors: List[List[float]]) -> None:
+        """Raise a clear error when vectors do not match the collection's dimension."""
+        fields = self.db.describe_collection(collection)["fields"]
+        vector_field = next(field for field in fields if field["name"] == "vector")
+        dimension = int(vector_field["params"]["dim"])
+        for vector in vectors:
+            if len(vector) != dimension:
+                raise ValueError(f"Collection '{collection}' expects vectors of dimension {dimension}, "
+                                 f"but {self.embedder.name} produced one of dimension {len(vector)}. "
+                                 "Use a compatible embedder or a new collection.")
+
     # --- indexing ---
 
     def _describe(self, parsed: ParsedFile, name: str) -> Optional[str]:
@@ -174,14 +185,7 @@ class Siftly:
 
         doc_id = _doc_id(path)
         if exists:
-            fields = self.db.describe_collection(collection)["fields"]
-            vector_field = next(field for field in fields if field["name"] == "vector")
-            dimension = int(vector_field["params"]["dim"])
-            for vector in vectors:
-                if len(vector) != dimension:
-                    raise ValueError(f"Collection '{collection}' expects vectors of dimension {dimension}, "
-                                     f"but {self.embedder.name} produced one of dimension {len(vector)}. "
-                                     "Use a compatible embedder or a new collection.")
+            self._check_vector_dimension(collection, vectors)
             old_ids = [r["id"] for r in self.db.query(collection, filter=f'doc_id == "{doc_id}"', output_fields=["id"])]
         else:
             self.db.create_collection(collection, dimension=len(vectors[0]), auto_id=True)
@@ -210,7 +214,9 @@ class Siftly:
         """Returns the records most similar to the question, above `min_score`, best first."""
         if not self._check_embedder(collection):
             raise ValueError(f"Collection '{collection}' does not exist. Add documents to it first.")
-        results = self.db.search(collection, self.embedder.embed_texts([question], query=True), limit=top_k,
+        query_vectors = self.embedder.embed_texts([question], query=True)
+        self._check_vector_dimension(collection, query_vectors)
+        results = self.db.search(collection, query_vectors, limit=top_k,
                                  output_fields=["path", "kind", "loc", "text", "image"])
         return [{"score": hit["distance"], **hit["entity"]} for hit in results[0] if hit["distance"] >= self.min_score]
 

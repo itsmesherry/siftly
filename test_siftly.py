@@ -170,6 +170,10 @@ def test_empty_collection_vector_dimension():
         error = raises(lambda: s.add_document("c", path))
         assert "Collection 'c'" in str(error) and "fake/smaller" in str(error)
         assert "1024" in str(error) and "256" in str(error)
+
+        search_error = raises(lambda: s.search("c", "lease renews"))
+        assert "Collection 'c'" in str(search_error) and "fake/smaller" in str(search_error)
+        assert "1024" in str(search_error) and "256" in str(search_error)
         assert not s.db.query("c", filter='doc_id != ""', output_fields=["id"])
 
         s.embedder = FakeEmbedder()
