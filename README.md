@@ -1,7 +1,8 @@
 # Siftly
 
+[![tests](https://github.com/itsmesherry/siftly/actions/workflows/tests.yml/badge.svg)](https://github.com/itsmesherry/siftly/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 
 Ask questions about a pile of PDFs, spreadsheets, text files and images, and get answers that tell you which file they came from.
 
@@ -29,7 +30,7 @@ print(answer.sources)  # ['/home/me/contracts/warehouse-lease.pdf']
 
 ## Installation
 
-Siftly needs Python 3.9 or newer and an OpenAI API key.
+Siftly needs Python 3.11 or newer and an OpenAI API key.
 
 ```bash
 git clone https://github.com/itsmesherry/siftly.git
