@@ -1,5 +1,6 @@
 # Siftly
 
+[![tests](https://github.com/itsmesherry/siftly/actions/workflows/tests.yml/badge.svg)](https://github.com/itsmesherry/siftly/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 
