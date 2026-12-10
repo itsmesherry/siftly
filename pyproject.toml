@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siftly"
+version = "0.1.0"
+description = "Multimodal RAG over PDFs, spreadsheets, text and images, with cited answers."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+keywords = ["rag", "multimodal", "retrieval", "embeddings", "milvus", "openai", "pdf", "ocr", "question-answering"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Indexing",
+]
+dependencies = [
+    "openai>=1.40,<4",
+    "pymilvus[milvus_lite]>=2.4.2,<4",
+    "pypdf>=4,<8",
+    "pypdfium2>=4,<6",
+    "pytesseract>=0.3.10,<0.4",
+    "pandas>=2,<4",
+    "openpyxl>=3.1,<4",
+    "Pillow>=10,<14",
+    "python-dotenv>=1,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/itsmesherry/siftly"
+Issues = "https://github.com/itsmesherry/siftly/issues"
+
+[tool.setuptools]
+packages = ["siftly"]

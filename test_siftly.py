@@ -14,9 +14,7 @@ from io import BytesIO
 
 from PIL import Image
 
-import embedders
-from embedders import CohereEmbedder, GeminiEmbedder
-from siftly import Siftly, chunk, cited_indexes
+from siftly import CohereEmbedder, GeminiEmbedder, Siftly, chunk, cited_indexes, embedders
 
 
 class FakeEmbedder:
