@@ -26,3 +26,7 @@ venv.bak/
 
 docs/
 instance/
+# Build output
+build/
+*.egg-info/
+dist/

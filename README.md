@@ -33,12 +33,10 @@ print(answer.sources)  # ['/home/me/contracts/warehouse-lease.pdf']
 Siftly needs Python 3.11 or newer and an OpenAI API key.
 
 ```bash
-git clone https://github.com/itsmesherry/siftly.git
-cd siftly
-pip install -r requirements.txt
+pip install git+https://github.com/itsmesherry/siftly.git
 ```
 
-Put your keys in a `.env` file in the project folder (it's git-ignored):
+Put your keys in a `.env` file in the folder you run your code from, or set them as environment variables:
 
 ```
 OPENAI_API_KEY=...
@@ -81,7 +79,7 @@ A collection is just a name. Use one per project, or one per set of files you wa
 The default is OpenAI's `text-embedding-3-small`. You can swap it per collection:
 
 ```python
-from embedders import CohereEmbedder, GeminiEmbedder
+from siftly import CohereEmbedder, GeminiEmbedder
 
 siftly = Siftly(embedder=CohereEmbedder())
 ```
@@ -113,6 +111,9 @@ When you ask a question, it embeds the question, takes the closest matches, and 
 ## Running the tests
 
 ```bash
+git clone https://github.com/itsmesherry/siftly.git
+cd siftly
+pip install -e .
 python test_siftly.py
 ```
 

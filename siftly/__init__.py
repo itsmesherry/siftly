@@ -6,15 +6,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 from openai import OpenAI
 from pymilvus import MilvusClient
 
-from embedders import OpenAIEmbedder
-from utils.parser import ParsedFile, parse
-from utils.prompts import ANSWER_PROMPT, DESCRIBE_PROMPT
+from .embedders import CohereEmbedder, GeminiEmbedder, OpenAIEmbedder
+from .parser import ParsedFile, parse
+from .prompts import ANSWER_PROMPT, DESCRIBE_PROMPT
 
-load_dotenv()
+load_dotenv(find_dotenv(usecwd=True))  # the caller's .env, not one next to the installed package
 logger = logging.getLogger(__name__)
 
 CHUNK_CHARS = 1500
